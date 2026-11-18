@@ -8,10 +8,17 @@ use tauri::Manager;
 use crate::files;
 
 /// Built-in plugins ship with the app and must not be shadowed by imported ones.
-const BUILTIN_IDS: [&str; 2] = ["pomodoro", "water"];
+const BUILTIN_IDS: [&str; 3] = ["pomodoro", "water", "chat"];
 
 /// Keep this list in sync with `src/plugins/types.ts`.
-const PERMISSIONS: [&str; 4] = ["pet.say", "pet.state", "pet.read", "config.read"];
+const PERMISSIONS: [&str; 6] = [
+    "pet.say",
+    "pet.state",
+    "pet.read",
+    "config.read",
+    "events",
+    "net.fetch",
+];
 
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -23,6 +30,8 @@ pub struct PluginInfo {
     pub description: Option<String>,
     pub author: Option<String>,
     pub permissions: Vec<String>,
+    /// Hosts `net.fetch` may talk to. The TypeScript host enforces it.
+    pub net: Vec<String>,
     pub entry: String,
     pub builtin: bool,
     /// Absolute directory of imported plugins. `None` for built-in plugins.
@@ -82,6 +91,19 @@ fn plugin_info_from(meta: &Value, dir: Option<&Path>) -> Option<PluginInfo> {
         }
     }
 
+    // Optional `net.fetch` whitelist. Invalid entries are ignored; the host
+    // also validates each request, so a malformed list cannot widen access.
+    let mut net = Vec::new();
+    if let Some(list) = meta.get("net").and_then(Value::as_array) {
+        for item in list {
+            if let Some(host) = item.as_str() {
+                if !host.is_empty() && host.len() <= 255 && !net.iter().any(|known| known == host) {
+                    net.push(host.to_string());
+                }
+            }
+        }
+    }
+
     Some(PluginInfo {
         schema: 1,
         id,
@@ -90,6 +112,7 @@ fn plugin_info_from(meta: &Value, dir: Option<&Path>) -> Option<PluginInfo> {
         description: files::string_field(meta, "description"),
         author: files::string_field(meta, "author"),
         permissions,
+        net,
         entry,
         builtin: dir.is_none(),
         dir: dir.map(|path| path.to_string_lossy().to_string()),

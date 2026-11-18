@@ -1,4 +1,5 @@
-import { listen } from "@tauri-apps/api/event";
+import { invoke } from "@tauri-apps/api/core";
+import { emit, listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { isTauri } from "../platform/desktop";
@@ -19,6 +20,12 @@ import type { PetSnapshot, PluginInfo, PluginPermission, PublicConfig } from "./
 const ALLOWED_STATES = ["idle", "pat", "celebrate", "focus", "sleep", "talk"];
 const MAX_CALLS_PER_SECOND = 20;
 const MAX_TEXT_LENGTH = 200;
+/** Broadcast events a plugin may send to other windows. */
+const MAX_EVENT_NAME_LENGTH = 64;
+const MAX_EVENT_SIZE = 65536;
+/** Proxied HTTP requests (`net.fetch`). */
+const MAX_REQUEST_BODY = 512000;
+const ALLOWED_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"];
 
 interface PluginHostProps {
   config: PetConfig;
@@ -40,6 +47,80 @@ function errorText(error: unknown): string {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Matches `plugin.json` `net` entries: `host`, `*.suffix` or `*`. */
+function hostAllowed(host: string, patterns: string[]): boolean {
+  for (const pattern of patterns) {
+    if (pattern === "*") return true;
+    if (pattern.startsWith("*.")) {
+      const suffix = pattern.slice(1); // ".suffix"
+      if (host.length > suffix.length && host.toLowerCase().endsWith(suffix.toLowerCase())) return true;
+    } else if (pattern.toLowerCase() === host.toLowerCase()) {
+      return true;
+    }
+  }
+  return false;
+}
+
+interface PluginFetchResult {
+  status: number;
+  headers: Record<string, string>;
+  body: string;
+}
+
+/** Proxies an HTTP request through the Rust side (no CORS, timeout + size caps). */
+async function netFetch(info: PluginInfo, params: Record<string, unknown>): Promise<PluginFetchResult> {
+  const url = typeof params.url === "string" ? params.url.trim() : "";
+  if (!url) throw new Error("url 不能为空");
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new Error("url 不合法");
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error("只支持 http/https 请求");
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (!hostAllowed(host, info.net ?? [])) {
+    throw new Error(`域名 ${host} 不在插件的 net 白名单内`);
+  }
+
+  const method = typeof params.method === "string" ? params.method.toUpperCase() : "GET";
+  if (!ALLOWED_METHODS.includes(method)) throw new Error(`不支持的请求方法：${method}`);
+
+  const headers: Record<string, string> = {};
+  if (isRecord(params.headers)) {
+    for (const [name, value] of Object.entries(params.headers).slice(0, 32)) {
+      if (!/^[a-z0-9-]{1,64}$/i.test(name)) throw new Error(`请求头不合法：${name}`);
+      if (typeof value !== "string" || value.length > 4000) throw new Error("请求头不合法");
+      headers[name.toLowerCase()] = value;
+    }
+  }
+  const body = typeof params.body === "string" ? params.body : undefined;
+  if (body !== undefined && body.length > MAX_REQUEST_BODY) {
+    throw new Error("请求体过大");
+  }
+
+  if (!isTauri()) throw new Error("需要桌面环境");
+  return invoke<PluginFetchResult>("plugin_fetch", {
+    request: { url, method, headers, body: body ?? null },
+    allowedHosts: info.net ?? [],
+  });
+}
+
+/** Broadcasts a plugin event to every window (`plugin://<id>/<event>`). */
+async function emitPluginEvent(id: string, params: Record<string, unknown>): Promise<boolean> {
+  const name = typeof params.event === "string" ? params.event : "";
+  if (!/^[a-z0-9][a-z0-9:._-]*$/i.test(name) || name.length > MAX_EVENT_NAME_LENGTH) {
+    throw new Error("事件名不合法");
+  }
+  const payload = params.payload ?? null;
+  if (JSON.stringify(payload).length > MAX_EVENT_SIZE) throw new Error("事件数据过大");
+  if (!isTauri()) throw new Error("需要桌面环境");
+  await emit(`plugin://${id}/${name}`, payload);
+  return true;
 }
 
 function PluginFrame({
@@ -225,6 +306,16 @@ export function PluginHost({ config, say, playState, stateName, petId }: PluginH
           } satisfies PublicConfig;
         }
 
+        case "events.emit": {
+          requirePermission("events");
+          return emitPluginEvent(id, params);
+        }
+
+        case "net.fetch": {
+          requirePermission("net.fetch");
+          return netFetch(info, params);
+        }
+
         case "storage.get":
           return readStorage(id, params.key);
 
@@ -265,6 +356,25 @@ export function PluginHost({ config, say, playState, stateName, petId }: PluginH
       const wanted = typeof payload === "string" && payload.length > 0 ? payload : null;
       for (const id of latest.current.config.plugins.enabled) {
         if (!wanted || wanted === id) postTo(id, { kind: "event", event: "plugin:test", payload: null });
+      }
+    }).then((fn) => (cancelled ? fn() : unlisteners.push(fn)));
+
+    // Relay window requests (e.g. the chat window) into a plugin iframe. When
+    // the target plugin is not running, answer with a synthetic event so the
+    // caller does not hang waiting for a reply.
+    void listen<Record<string, unknown>>("pet://plugin-event", ({ payload }) => {
+      if (!isRecord(payload)) return;
+      const target = typeof payload.id === "string" ? payload.id : "";
+      const name = typeof payload.event === "string" ? payload.event : "";
+      if (!target || !/^[a-z0-9][a-z0-9:._-]*$/i.test(name) || name.length > MAX_EVENT_NAME_LENGTH) {
+        return;
+      }
+      if (frames.current.has(target) && pluginByIdRef.current.has(target)) {
+        postTo(target, { kind: "event", event: name, payload: payload.payload ?? null });
+      } else {
+        void emit(`plugin://${target}/plugin:unavailable`, {
+          reason: "插件未启用或未加载",
+        }).catch(() => undefined);
       }
     }).then((fn) => (cancelled ? fn() : unlisteners.push(fn)));
 

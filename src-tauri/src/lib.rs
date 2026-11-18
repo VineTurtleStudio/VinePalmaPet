@@ -11,6 +11,7 @@ use tauri::{
 use tauri_plugin_autostart::MacosLauncher;
 
 mod files;
+mod net;
 mod pets;
 mod plugins;
 
@@ -210,6 +211,21 @@ fn open_settings(app: tauri::AppHandle) {
     show_settings_window(&app);
 }
 
+/// Shows (or focuses) the chat window. The window itself is created hidden at
+/// startup so plugin events keep it up to date even while it is not visible.
+fn show_chat_window(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("chat") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
+#[tauri::command]
+fn open_chat(app: tauri::AppHandle) {
+    show_chat_window(&app);
+}
+
 /// Pops the native context menu at the current cursor position.
 #[tauri::command]
 fn show_pet_menu(app: tauri::AppHandle, menu: tauri::State<'_, PetMenu>) -> Result<(), String> {
@@ -248,7 +264,9 @@ pub fn run() {
             set_plugin_storage,
             quit_app,
             open_settings,
+            open_chat,
             show_pet_menu,
+            net::plugin_fetch,
             pets::list_pet_packs,
             pets::import_pet_pack,
             pets::remove_pet_pack,
@@ -265,6 +283,10 @@ pub fn run() {
                 show_settings_window(app);
                 return;
             }
+            if id == "pet:chat" {
+                show_chat_window(app);
+                return;
+            }
             println!("[menu] {id}");
             if let Some(action) = id.strip_prefix("pet:") {
                 let _ = app.emit_to("pet", "pet://action", action.to_string());
@@ -273,6 +295,7 @@ pub fn run() {
         .setup(|app| {
             let toggle = MenuItem::with_id(app, "toggle", "显示 / 隐藏", true, None::<&str>)?;
             let reset = MenuItem::with_id(app, "reset", "回到默认位置", true, None::<&str>)?;
+            let chat = MenuItem::with_id(app, "chat", "和 Vine 聊天…", true, None::<&str>)?;
             let settings = MenuItem::with_id(app, "settings", "设置…", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "退出 VinePalmaPet", true, None::<&str>)?;
             let menu = Menu::with_items(
@@ -280,6 +303,7 @@ pub fn run() {
                 &[
                     &toggle,
                     &reset,
+                    &chat,
                     &settings,
                     &PredefinedMenuItem::separator(app)?,
                     &quit,
@@ -291,6 +315,7 @@ pub fn run() {
             let pet_focus = MenuItem::with_id(app, "pet:focus", "专注模式 / 结束专注", true, None::<&str>)?;
             let pet_sleep = MenuItem::with_id(app, "pet:sleep", "睡一会儿", true, None::<&str>)?;
             let pet_talk = MenuItem::with_id(app, "pet:talk", "说句话", true, None::<&str>)?;
+            let pet_chat = MenuItem::with_id(app, "pet:chat", "和 Vine 聊天…", true, None::<&str>)?;
             let pet_scale_down = MenuItem::with_id(app, "pet:scale-down", "缩小", true, None::<&str>)?;
             let pet_scale_up = MenuItem::with_id(app, "pet:scale-up", "放大", true, None::<&str>)?;
             let pet_top = MenuItem::with_id(app, "pet:toggle-top", "切换窗口置顶", true, None::<&str>)?;
@@ -305,6 +330,7 @@ pub fn run() {
                     &pet_focus,
                     &pet_sleep,
                     &pet_talk,
+                    &pet_chat,
                     &PredefinedMenuItem::separator(app)?,
                     &pet_scale_down,
                     &pet_scale_up,
@@ -328,6 +354,7 @@ pub fn run() {
                             let _ = window.emit("pet://reset-position", ());
                         }
                     }
+                    "chat" => show_chat_window(app),
                     "settings" => show_settings_window(app),
                     "quit" => app.exit(0),
                     _ => {}

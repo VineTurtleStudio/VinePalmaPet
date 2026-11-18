@@ -7,7 +7,7 @@ import {
 import { listInstalledPlugins, readPluginFileBase64 } from "../store/plugins";
 
 /** Built-in plugins live in `public/plugins/<id>/` and ship with the app. */
-const BUILTIN_PLUGIN_IDS = ["pomodoro", "water"] as const;
+const BUILTIN_PLUGIN_IDS = ["pomodoro", "water", "chat"] as const;
 
 const PLUGIN_BASE = `${import.meta.env.BASE_URL}plugins/`;
 
@@ -48,6 +48,15 @@ export function validatePluginManifest(raw: unknown): PluginManifest {
     if (!permissions.includes(item)) permissions.push(item);
   }
 
+  // Optional network whitelist for `net.fetch`. Unknown entries are dropped so a
+  // malformed list cannot silently widen the plugin's reach.
+  if (raw.net !== undefined && !Array.isArray(raw.net)) fail("net 必须是字符串数组");
+  const net: string[] = [];
+  for (const item of Array.isArray(raw.net) ? raw.net : []) {
+    if (typeof item !== "string" || item.length === 0 || item.length > 255) continue;
+    if (!net.includes(item)) net.push(item);
+  }
+
   return {
     schema: 1,
     id: raw.id,
@@ -57,6 +66,7 @@ export function validatePluginManifest(raw: unknown): PluginManifest {
     description: typeof raw.description === "string" ? raw.description : undefined,
     author: typeof raw.author === "string" ? raw.author : undefined,
     permissions,
+    net,
     entry,
   };
 }

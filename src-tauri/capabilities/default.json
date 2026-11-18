@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Permissions for the pet window",
-  "windows": ["pet", "settings"],
+  "description": "Permissions for the pet, settings and chat windows",
+  "windows": ["pet", "settings", "chat"],
   "permissions": [
     "core:default",
     "dialog:default",

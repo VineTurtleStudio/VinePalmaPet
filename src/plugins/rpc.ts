@@ -110,6 +110,18 @@ const BOOTSTRAP = String.raw`
     getConfig: function () {
       return api.call("config.get", {});
     },
+    emit: function (event, payload) {
+      return api.call("events.emit", { event: event, payload: payload === undefined ? null : payload });
+    },
+    netFetch: function (url, options) {
+      var params = { url: url };
+      if (options && typeof options === "object") {
+        if (typeof options.method === "string") params.method = options.method;
+        if (options.headers && typeof options.headers === "object") params.headers = options.headers;
+        if (typeof options.body === "string") params.body = options.body;
+      }
+      return api.call("net.fetch", params);
+    },
     storage: {
       get: function (key) {
         return api.call("storage.get", { key: key });

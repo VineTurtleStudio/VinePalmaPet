@@ -46,6 +46,22 @@
         "skipTaskbar": false,
         "visible": false,
         "center": true
+      },
+      {
+        "label": "chat",
+        "title": "和 Vine 聊天",
+        "url": "chat.html",
+        "width": 420,
+        "height": 600,
+        "minWidth": 360,
+        "minHeight": 440,
+        "resizable": true,
+        "maximizable": false,
+        "decorations": true,
+        "transparent": false,
+        "skipTaskbar": false,
+        "visible": false,
+        "center": true
       }
     ],
     "security": {
