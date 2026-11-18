@@ -20,12 +20,12 @@ powershell -ExecutionPolicy Bypass -File scripts\pack.ps1 -Source examples\plugi
 
 ## 安装位置与导入
 
-- 内置插件：`public/plugins/<id>/`，随应用打包，目前有 `pomodoro`（番茄钟）、`water`（喝水提醒）和 `chat`（AI 聊天）。
+- 内置插件：`public/plugins/<id>/`，随应用打包，目前有 `pomodoro`（番茄钟）、`water`（喝水提醒）、`chat`（AI 聊天）和 `task`（任务助手）。
 - 导入的插件：`%APPDATA%\com.vineturtle.vinepalmapet\plugins\<id>\`。
 - 打开方式：托盘菜单或桌宠右键菜单 →「设置…」→「插件」卡片 →「导入插件 ZIP」。
 - 压缩包里的 `plugin.json` 可以在根目录，也可以位于唯一的顶层文件夹中。
 - 限制：解压后 ≤64 MB、≤512 个文件，拒绝 `../` 路径；同一个 `id` 会覆盖旧版本。
-- 内置插件的 id（`pomodoro`、`water`）不能被导入包覆盖，也不能删除。
+- 内置插件的 id（`pomodoro`、`water`、`chat`、`task`）不能被导入包覆盖，也不能删除。
 
 导入成功后会自动启用，并通知宠物窗口重新加载插件列表。删除插件会先停用它，再移除目录。
 
@@ -66,6 +66,7 @@ powershell -ExecutionPolicy Bypass -File scripts\pack.ps1 -Source examples\plugi
 | `config.read` | `VinePlugin.getConfig()` | 读取显示相关设置 |
 | `events` | `VinePlugin.emit()` | 向其他窗口广播事件（如聊天界面） |
 | `net.fetch` | `VinePlugin.netFetch()` | 经宿主代理发起 HTTP 请求，仅限 `net` 白名单域名 |
+| `notify` | `VinePlugin.notify()` | 发送系统通知（任务提醒等） |
 
 存储（`VinePlugin.storage`）始终可用，不需要声明权限，但只能读写当前插件自己的命名空间。
 
@@ -167,6 +168,16 @@ const res = await VinePlugin.netFetch("https://api.example.com/v1/chat/completio
 - 返回 `{ status, headers, body }`；非 2xx 不会 reject，由插件根据 `status` 自行处理。
 - 插件也可以直接使用 `fetch`（受 WebView2 CORS 限制，不透明源发 `Origin: null`），但跨域接口通常需要走 `netFetch`。
 
+### 发送系统通知
+
+```js
+await VinePlugin.notify("Vine 任务提醒 🌱", "到点啦：交周报"); // 需要 notify 权限
+```
+
+- `title` 最长 64 字符，留空时用应用名兜底；`body` 必填，最长 280 个字符，超长会被裁剪。
+- 通知由宿主经 Rust 侧（tauri-plugin-notification）发出，应用在托盘时也能送达。
+- 通知本身不承载交互逻辑；需要用户响应时配合窗口事件（任务助手即用「通知 + 气泡」的组合）。
+
 ### 存储
 
 ```js
@@ -220,6 +231,11 @@ await VinePlugin.call("storage.get", { key: "count" });
 内置 `chat` 插件即按此约定工作：聊天窗口发送 `chat:send` / `chat:clear` / `chat:ui-ready`，
 插件回报 `chat:status` / `chat:history` / `chat:message` / `chat:error`。
 
+内置 `task` 插件同模式：任务清单窗口发送 `task:ui-ready` / `task:add` / `task:update` /
+`task:complete` / `task:delete` / `task:clear-done`，插件每次变更后广播全量
+`task:sync`（`{ tasks, pending, at }`），出错广播 `task:error`；任务数据与提醒调度全部
+住在插件 iframe 里（storage 分片持久化，15 秒一跳检查到期），窗口只是纯展示面。
+
 ## 宿主限制
 
 | 限制 | 值 |
@@ -231,6 +247,7 @@ await VinePlugin.call("storage.get", { key: "count" });
 | 存储 | 每插件 64 个键，单值 2000 字符 |
 | 事件广播 | 事件名 ≤ 64 字符，payload ≤ 64 KB |
 | 代理联网 | 请求体 ≤ 500 KB，响应 ≤ 8 MB，超时 120 秒 |
+| 系统通知 | 标题 ≤ 64 字符，正文 ≤ 280 字符 |
 
 宿主会校验每条消息的 `event.source` 是否属于已加载的插件 iframe，忽略未知格式的消息。
 

@@ -8,16 +8,17 @@ use tauri::Manager;
 use crate::files;
 
 /// Built-in plugins ship with the app and must not be shadowed by imported ones.
-const BUILTIN_IDS: [&str; 3] = ["pomodoro", "water", "chat"];
+const BUILTIN_IDS: [&str; 4] = ["pomodoro", "water", "chat", "task"];
 
 /// Keep this list in sync with `src/plugins/types.ts`.
-const PERMISSIONS: [&str; 6] = [
+const PERMISSIONS: [&str; 7] = [
     "pet.say",
     "pet.state",
     "pet.read",
     "config.read",
     "events",
     "net.fetch",
+    "notify",
 ];
 
 #[derive(Serialize, Clone)]

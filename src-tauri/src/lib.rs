@@ -9,6 +9,7 @@ use tauri::{
     Emitter, Manager, WindowEvent,
 };
 use tauri_plugin_autostart::MacosLauncher;
+use tauri_plugin_notification::NotificationExt;
 
 mod files;
 mod net;
@@ -196,6 +197,19 @@ fn quit_app(app: tauri::AppHandle) {
     app.exit(0);
 }
 
+/// Shows a system notification. Only reachable from our own windows — plugin
+/// iframes have no Tauri access, so the `notify` permission gate lives in the
+/// TypeScript plugin host, which is the sole caller of this command.
+#[tauri::command]
+fn plugin_notify(app: tauri::AppHandle, title: String, body: String) -> Result<(), String> {
+    app.notification()
+        .builder()
+        .title(title)
+        .body(body)
+        .show()
+        .map_err(|err| format!("cannot show notification: {err}"))
+}
+
 /// Shows (or focuses) the settings window and asks it to re-read the config.
 fn show_settings_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("settings") {
@@ -224,6 +238,21 @@ fn show_chat_window(app: &tauri::AppHandle) {
 #[tauri::command]
 fn open_chat(app: tauri::AppHandle) {
     show_chat_window(&app);
+}
+
+/// Shows (or focuses) the task list window. The window itself is created hidden
+/// at startup so plugin events keep it up to date even while it is not visible.
+fn show_tasks_window(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("tasks") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
+#[tauri::command]
+fn open_tasks(app: tauri::AppHandle) {
+    show_tasks_window(&app);
 }
 
 /// Pops the native context menu at the current cursor position.
@@ -256,6 +285,7 @@ pub fn run() {
             MacosLauncher::LaunchAgent,
             None,
         ))
+        .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![
             load_config,
             save_config,
@@ -265,6 +295,8 @@ pub fn run() {
             quit_app,
             open_settings,
             open_chat,
+            open_tasks,
+            plugin_notify,
             show_pet_menu,
             net::plugin_fetch,
             pets::list_pet_packs,
@@ -287,6 +319,10 @@ pub fn run() {
                 show_chat_window(app);
                 return;
             }
+            if id == "pet:tasks" {
+                show_tasks_window(app);
+                return;
+            }
             println!("[menu] {id}");
             if let Some(action) = id.strip_prefix("pet:") {
                 let _ = app.emit_to("pet", "pet://action", action.to_string());
@@ -295,6 +331,7 @@ pub fn run() {
         .setup(|app| {
             let toggle = MenuItem::with_id(app, "toggle", "显示 / 隐藏", true, None::<&str>)?;
             let reset = MenuItem::with_id(app, "reset", "回到默认位置", true, None::<&str>)?;
+            let tasks = MenuItem::with_id(app, "tasks", "任务清单…", true, None::<&str>)?;
             let chat = MenuItem::with_id(app, "chat", "和 Vine 聊天…", true, None::<&str>)?;
             let settings = MenuItem::with_id(app, "settings", "设置…", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "退出 VinePalmaPet", true, None::<&str>)?;
@@ -303,6 +340,7 @@ pub fn run() {
                 &[
                     &toggle,
                     &reset,
+                    &tasks,
                     &chat,
                     &settings,
                     &PredefinedMenuItem::separator(app)?,
@@ -316,6 +354,7 @@ pub fn run() {
             let pet_sleep = MenuItem::with_id(app, "pet:sleep", "睡一会儿", true, None::<&str>)?;
             let pet_talk = MenuItem::with_id(app, "pet:talk", "说句话", true, None::<&str>)?;
             let pet_chat = MenuItem::with_id(app, "pet:chat", "和 Vine 聊天…", true, None::<&str>)?;
+            let pet_tasks = MenuItem::with_id(app, "pet:tasks", "任务清单…", true, None::<&str>)?;
             let pet_scale_down = MenuItem::with_id(app, "pet:scale-down", "缩小", true, None::<&str>)?;
             let pet_scale_up = MenuItem::with_id(app, "pet:scale-up", "放大", true, None::<&str>)?;
             let pet_top = MenuItem::with_id(app, "pet:toggle-top", "切换窗口置顶", true, None::<&str>)?;
@@ -331,6 +370,7 @@ pub fn run() {
                     &pet_sleep,
                     &pet_talk,
                     &pet_chat,
+                    &pet_tasks,
                     &PredefinedMenuItem::separator(app)?,
                     &pet_scale_down,
                     &pet_scale_up,
@@ -355,6 +395,7 @@ pub fn run() {
                         }
                     }
                     "chat" => show_chat_window(app),
+                    "tasks" => show_tasks_window(app),
                     "settings" => show_settings_window(app),
                     "quit" => app.exit(0),
                     _ => {}

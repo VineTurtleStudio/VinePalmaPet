@@ -7,7 +7,7 @@ import {
 import { listInstalledPlugins, readPluginFileBase64 } from "../store/plugins";
 
 /** Built-in plugins live in `public/plugins/<id>/` and ship with the app. */
-const BUILTIN_PLUGIN_IDS = ["pomodoro", "water", "chat"] as const;
+const BUILTIN_PLUGIN_IDS = ["pomodoro", "water", "chat", "task"] as const;
 
 const PLUGIN_BASE = `${import.meta.env.BASE_URL}plugins/`;
 

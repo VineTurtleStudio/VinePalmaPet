@@ -1,7 +1,7 @@
 # 会话交接文档 — VinePalmaPet
 
 > 新会话请先读这份文档恢复上下文，避免全仓库重新扫描。
-> 最后更新：2026-11-19（会话 2 收尾：C+A 已完成、实机验证并分主题提交）
+> 最后更新：2026-11-19（会话 3：B 任务助手 + notify 已完成、编译通过、待实机验收与提交）
 
 ## 目标与用户决策
 
@@ -75,6 +75,61 @@ HTTPS→错误映射→chat:error 广播→聊天窗口 全链路（含双向事
    聊天窗口的 status handler 曾无条件 `setError(null)`，错误横幅刚显示就被清掉。已改为
    status 不清 error（error 只在发新消息或收到回复时清除）
 
+## 已完成（会话 3，2026-11-19：阶段 2 的 B）
+
+**notify 系统通知能力**（docs/plugin-api.md 已同步）：
+
+1. `tauri-plugin-notification` 注册到 Builder，通知由 Rust 侧发出（不开 JS 权限面，
+   capabilities 无需加 notification 权限；插件 iframe 无 Tauri 访问，`plugin_notify`
+   命令只有 TS 宿主一个调用方）
+2. 新权限 `notify`：`src/plugins/types.ts`（KNOWN_PERMISSIONS/PERMISSION_INFO）与
+   `src-tauri/src/plugins.rs` PERMISSIONS（7 个）已同步；沙箱 API `VinePlugin.notify(title, body)`
+   → `notify.send`，TS 宿主裁剪 title ≤64 / body ≤280 并做权限门
+3. Windows 上应用在托盘/隐藏窗口时通知也能送达
+
+**task 插件**（`public/plugins/task/`，内置）：
+
+- 数据模型 `{id, text, remindAt, createdAt, done, doneAt, notified}`；storage 分片
+  `tasks:0..N`（≤1800 字符）+ `tasks:len` 差量写入（chat 同款），上限 100 条；持久化
+  用串行 promise 队列，防连续操作并发写同一分片
+- 事件协议：任务窗口 → `task:ui-ready / task:add / task:update / task:complete /
+  task:delete / task:clear-done`；插件每次变更后广播全量 `task:sync {tasks, pending, at}`，
+  出错广播 `task:error`——窗口是纯展示面，数据与调度全在插件 iframe
+- 提醒调度（water 风格 + 动态任务）：15 秒一跳检查到期任务 → `notify` + `say`；
+  关闭应用期间错过的提醒：过期 ≤60 秒立即补，更早的静默标记 `notified` 防开屏轰炸；
+  取消完成且提醒时间在未来会重新武装（`notified=false`）
+- 勾选完成 → `setState("celebrate")`（被高优先级状态占用时静默降级）+ 随机夸奖气泡
+- 权限：`pet.say` + `pet.state` + `notify` + `events`
+
+**tasks 窗口**（`tasks.html` + `src/tasks/{main.tsx, Tasks.tsx, tasks.css}`，chat 模式复刻）：
+
+- tauri.conf.json 新增 tasks 窗口（隐藏启动）；**capabilities/default.json 已加 "tasks"**
+  ——「新窗口必须进 capabilities」的坑已主动避开
+- 托盘菜单 + 桌宠右键菜单「任务清单…」+ `open_tasks` 命令（lib.rs）
+- 聚焦时重发 `task:ui-ready` 重新握手；Enter 添加（含中文输入法 isComposing 保护）
+- UI：添加行（文本 + datetime-local 可选提醒时间 + 清时间）、「全部/进行中/已完成」筛选、
+  行内编辑（改/删按钮悬浮显示）、过期红标 + 已提醒徽章、清除已完成（confirm 弹窗）
+- vite.config.ts rollup input 已加 tasks 入口；BUILTIN_IDS（Rust `plugins.rs` +
+  `registry.ts`）已加 `task`
+
+**B 实机冒烟已通过（2026-11-19 凌晨，CUA 自动化驱动真机）**：启用插件（设置卡片/权限
+文案含「发送系统通知」渲染正确）→「试一下」出气泡「任务助手运行中」+ 系统通知弹出
+→ 右键菜单「任务清单…」开窗（事件中继握手 ✅）→ 添加任务（列表/计数/全量同步 ✅）→
+重启应用后任务从 storage 恢复且带「提醒 今天 02:43」徽章 ✅ → 到点提醒气泡
+「别忘了：…」+「已提醒」徽章 ✅ → 勾完成出夸奖气泡「又搞定一件事，干得漂亮 🌟」
+（celebrate 同 handler，priority 40 不被 talk 打断）→ 行内编辑改名 ✅ → 第二条任务勾完成
+→ 清除已完成（confirm 弹窗 → 清空 → 磁盘写回 `tasks:0="[]"`）✅。
+
+冒烟注意两点（后来者）：
+
+1. **toast 归属瑕疵（仅 dev）**：dev 未注册 AUMID，通知左上角显示宿主名
+   「Windows PowerShell」，标题/正文正确；NSIS 安装后应用有开始菜单快捷方式即正常显示
+2. **CUA 驱动 datetime-local 不可行**：WebView2 date 控件分段对 UIA setValue 无响应、
+   键盘被 CUA 禁（independent surface），冒烟改走「config.json 注入任务 + 重启」路径，
+   顺带验证了持久化恢复；人工使用不受影响
+
+**B 进阶未做**：chat 联动——LLM 从自然语言提取任务（「明天 3 点提醒我交报告」）。
+
 ## 已完成（会话 1，2026-11-19）
 
 1. 依赖修复：npm install + esbuild postinstall 手动放行
@@ -90,20 +145,12 @@ HTTPS→错误映射→chat:error 广播→聊天窗口 全链路（含双向事
 
 ## 阶段 2 剩余方案（未做部分）
 
-### C 剩余
-
-- `notify` 系统通知能力（tauri-plugin-notification）——计划并入 B（任务提醒用）
+C 已全部完成（net.fetch/events/聊天窗口/插件密钥 + notify）。剩余：
 
 ### A 后续增强（可选）
 
 - 流式回复（气泡逐字出）；上下文裁剪策略现在只有「最近 16 条」
-
-### B. 任务助手插件（下一步主体）
-
-- 任务列表：加/完成/删除；完成时 `VinePlugin.setState("celebrate")`
-  （celebrate 动画已存在，priority 40）
-- 提醒：结合 notify 能力；参考 water 插件的调度写法
-- 进阶：与 chat 联动——LLM 从自然语言提取任务（"明天 3 点提醒我交报告"）
+- B 进阶：与 chat 联动——LLM 从自然语言提取任务（"明天 3 点提醒我交报告"）
 
 ### 并行小项（用户认可的既有待办）
 
@@ -111,7 +158,7 @@ HTTPS→错误映射→chat:error 广播→聊天窗口 全链路（含双向事
   （待机 N 秒后随机走 → 窗口平滑移动 + 水平翻转朝向 → 到边界折返），设置加开关
 - **音效**：接活 pet.json `sounds` 字段（wav 播放 + 复用 config.muted）
 
-**顺序建议**：用户验收 C+A → B（含 notify）→ 走动/音效穿插。
+**顺序建议**：用户验收 B → 走动/音效穿插。
 
 ## 关键文件地图（阶段 2 会用到）
 
@@ -121,14 +168,16 @@ HTTPS→错误映射→chat:error 广播→聊天窗口 全链路（含双向事
 | 插件导入/文件读取（Rust） | src-tauri/src/plugins.rs（含 net 白名单解析） |
 | 插件联网代理（Rust） | src-tauri/src/net.rs |
 | 聊天窗口 UI | src/chat/{Chat.tsx, chat.css}、chat.html |
+| 任务清单窗口 UI | src/tasks/{Tasks.tsx, tasks.css}、tasks.html |
 | AI 聊天插件（逻辑全在沙箱里） | public/plugins/chat/{plugin.json, plugin.html} |
+| 任务助手插件（逻辑全在沙箱里） | public/plugins/task/{plugin.json, plugin.html} |
 | 设置窗口（聊天配置卡片在 Settings.tsx） | src/settings/Settings.tsx |
 | 宠物窗口与交互入口 | src/pet/PetStage.tsx |
 | 气泡（聊天输出面） | src/pet/Bubble.tsx |
 | 状态机/渲染引擎 | src/pet/engine.ts |
-| 窗口定义（pet/settings/chat） | src-tauri/tauri.conf.json |
-| 菜单/托盘/open_chat | src-tauri/src/lib.rs |
-| 内置插件参考 | public/plugins/{pomodoro,water,chat}、examples/plugin-template |
+| 窗口定义（pet/settings/chat/tasks） | src-tauri/tauri.conf.json |
+| 菜单/托盘/open_chat/open_tasks/plugin_notify | src-tauri/src/lib.rs |
+| 内置插件参考 | public/plugins/{pomodoro,water,chat,task}、examples/plugin-template |
 | 素材生成 | scripts/make-pixel-pet.mjs |
 
 ## 坑与注意事项
@@ -144,25 +193,32 @@ HTTPS→错误映射→chat:error 广播→聊天窗口 全链路（含双向事
 - 聊天链路调试顺序：聊天窗口横幅（插件未启用？）→ DevTools 看 pet://plugin-event
   是否到达宠物窗口 → 插件 iframe 控制台看 net.fetch 报错 → Rust 白名单报错文案含域名
 - 改 chat 插件的 net 白名单要同步改 plugin.json（内置插件无 UI 配置白名单的口子）
+- 新窗口必须同步三处：tauri.conf.json windows + capabilities/default.json windows +
+  vite.config.ts input（tasks 是现成参照）
+- 插件权限白名单两处同步：src/plugins/types.ts 与 src-tauri/src/plugins.rs PERMISSIONS
 
 ## 会话切换检查清单
 
 - [x] C+A 编译验证（tsc / vite / cargo check）
 - [x] C+A 实机冒烟测试（假 Key 全链路 401 验证通过，见上文）
-- [x] git 提交当前工作区（3 个主题提交：素材 / 插件系统+聊天窗口基建 / chat 插件+文档）
+- [x] git 提交 C+A 工作区（3 个主题提交：素材 / 插件系统+聊天窗口基建 / chat 插件+文档）
 - [ ] 真实 API Key 联测（用户做：填 Key → 试一下 → 真实对话 → 气泡 → 清空记录）
-- [ ] B 任务助手插件（含 notify）
+- [x] B 任务助手插件 + notify（代码完成，tsc / vite build / cargo check 全过）
+- [x] B 实机冒烟（CUA 自动化：启用/试一下/开窗/增/重启恢复/到点提醒/已提醒徽章/
+      celebrate 夸奖/行内改/清除已完成 全通过，见会话 3 记录）
+- [ ] B 日常使用验收（用户做：托盘「任务清单…」加自己的任务，提醒时间走 datetime
+      控件——冒烟只验了数据链路，控件人工输入未测）
+- [x] git 提交 B（主题提交见 git log）
 - [ ] 走动漫游 + 音效
 
-测试残留状态：config.json 里 chat 插件保持启用，endpoint=https://api.deepseek.com/v1、
-model=deepseek-chat 留作参考值，apiKey 已清空。用户首次打开聊天窗口会看到「还没有配置」
-引导横幅 → 打开设置填自己的 Key 即可。
+测试残留状态：config.json 里 chat 插件保持启用（endpoint=https://api.deepseek.com/v1、
+model=deepseek-chat 留作参考值，apiKey 已清空）；task 插件保持启用，任务存储为空清单
+（`tasks:0="[]"`）。用户打开任务窗口直接可用。
 
 ## 新会话开场白（复制可用）
 
-> 先读 docs/HANDOVER.md 恢复上下文。继续 VinePalmaPet 阶段 2 收尾：做 B 任务助手
-> 插件（任务列表 + celebrate 动画 + notify 系统通知，参考 water 的调度写法），做完
-> 任务增删改查和提醒后停下来给我看。
+> 先读 docs/HANDOVER.md 恢复上下文。继续 VinePalmaPet 阶段 2 收尾：做走动漫游 +
+> 音效——走动用 walk 素材 + engine/PetStage 漫游逻辑（待机 N 秒随机走 → 平滑移动 +
+> 水平翻转 → 边界折返，设置加开关），音效接活 pet.json sounds 字段复用 config.muted。
 
-（做走动漫游/音效则替换最后一句：走动用 walk 素材 + engine/PetStage 漫游逻辑，
-音效接活 pet.json sounds 字段复用 config.muted。）
+（若 B 尚未实机验收，先提醒用户按检查清单验收 B 再开工。）

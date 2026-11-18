@@ -5,6 +5,7 @@ export const KNOWN_PERMISSIONS = [
   "config.read",
   "events",
   "net.fetch",
+  "notify",
 ] as const;
 
 export type PluginPermission = (typeof KNOWN_PERMISSIONS)[number];
@@ -16,6 +17,7 @@ export const PERMISSION_INFO: Record<PluginPermission, string> = {
   "config.read": "读取显示设置",
   events: "向其他窗口发送事件（聊天界面等）",
   "net.fetch": "联网请求（经宿主代理，限白名单域名）",
+  notify: "发送系统通知（任务提醒等）",
 };
 
 /** Every plugin ships a `plugin.json` next to its entry document. */

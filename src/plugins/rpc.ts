@@ -122,6 +122,9 @@ const BOOTSTRAP = String.raw`
       }
       return api.call("net.fetch", params);
     },
+    notify: function (title, body) {
+      return api.call("notify.send", { title: title, body: body });
+    },
     storage: {
       get: function (key) {
         return api.call("storage.get", { key: key });

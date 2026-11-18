@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "id": "task",
+  "name": "任务助手",
+  "version": "1.0.0",
+  "description": "任务清单与到期提醒：在「任务清单」窗口增删改查，到点用系统通知提醒你，勾选完成时 Vine 会庆祝。",
+  "author": "VineTurtleStudio",
+  "permissions": ["pet.say", "pet.state", "notify", "events"],
+  "entry": "plugin.html"
+}

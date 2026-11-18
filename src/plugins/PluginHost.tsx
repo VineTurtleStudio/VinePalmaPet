@@ -26,6 +26,9 @@ const MAX_EVENT_SIZE = 65536;
 /** Proxied HTTP requests (`net.fetch`). */
 const MAX_REQUEST_BODY = 512000;
 const ALLOWED_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"];
+/** System notifications (`notify`). */
+const MAX_NOTIFY_TITLE = 64;
+const MAX_NOTIFY_BODY = 280;
 
 interface PluginHostProps {
   config: PetConfig;
@@ -314,6 +317,18 @@ export function PluginHost({ config, say, playState, stateName, petId }: PluginH
         case "net.fetch": {
           requirePermission("net.fetch");
           return netFetch(info, params);
+        }
+
+        case "notify.send": {
+          requirePermission("notify");
+          const title = typeof params.title === "string" ? params.title.trim().slice(0, MAX_NOTIFY_TITLE) : "";
+          const body = typeof params.body === "string" ? params.body.trim().slice(0, MAX_NOTIFY_BODY) : "";
+          if (!body) throw new Error("body 不能为空");
+          if (!isTauri()) throw new Error("需要桌面环境");
+          // The Rust command is only reachable from our own windows; plugin
+          // iframes have no Tauri access, so the permission gate lives here.
+          await invoke("plugin_notify", { title: title || "VinePalmaPet", body });
+          return true;
         }
 
         case "storage.get":

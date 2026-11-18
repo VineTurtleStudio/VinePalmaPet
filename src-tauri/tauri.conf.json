@@ -62,6 +62,22 @@
         "skipTaskbar": false,
         "visible": false,
         "center": true
+      },
+      {
+        "label": "tasks",
+        "title": "任务清单",
+        "url": "tasks.html",
+        "width": 440,
+        "height": 640,
+        "minWidth": 380,
+        "minHeight": 480,
+        "resizable": true,
+        "maximizable": false,
+        "decorations": true,
+        "transparent": false,
+        "skipTaskbar": false,
+        "visible": false,
+        "center": true
       }
     ],
     "security": {

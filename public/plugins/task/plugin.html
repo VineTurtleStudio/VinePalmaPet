@@ -1,0 +1,337 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <title>任务助手</title>
+  </head>
+  <body>
+    <script>
+      (function () {
+        "use strict";
+
+        // --- 配置与限制 -----------------------------------------------------
+        var TASK_PREFIX = "tasks:";
+        var CHUNK_CHARS = 1800; // storage 单值上限 2000，留出余量
+        var MAX_CHUNKS = 40; // 64 键留出余量
+        var MAX_TASKS = 100; // 任务数上限（约 8 个分片，远低于键数上限）
+        var TEXT_MAX_CHARS = 200; // 任务名与气泡文本一致
+        var EMIT_SIZE_LIMIT = 50000; // 事件广播 payload 的字符预算
+        var TICK_MS = 15000; // 提醒检查周期
+        var LATE_GRACE_MS = 60 * 1000; // 关闭期间错过的提醒：1 分钟内仍补一句
+
+        // 任务：{ id, text, remindAt, createdAt, done, doneAt, notified }
+        var tasks = [];
+        var lastWritten = []; // 已写入 storage 的分片，用于差量写入
+        var writtenChunks = 0;
+        var sequence = 0;
+        var persistQueue = Promise.resolve(); // 串行化持久化，避免并发写分片
+
+        var PRAISES = [
+          "完成啦，太棒了 🎉",
+          "又搞定一件事，干得漂亮 🌟",
+          "干净利落，给你鼓掌 👏",
+          "任务划掉的感觉真好 🌿",
+        ];
+
+        // --- storage 读写 ---------------------------------------------------
+        function splitChunks(json) {
+          var chunks = [];
+          for (var i = 0; i < json.length; i += CHUNK_CHARS) {
+            chunks.push(json.slice(i, i + CHUNK_CHARS));
+          }
+          return chunks;
+        }
+
+        function newId() {
+          return "t" + Date.now().toString(36) + (++sequence).toString(36);
+        }
+
+        function sanitizeTask(item) {
+          if (!item || typeof item !== "object" || Array.isArray(item)) return null;
+          if (typeof item.id !== "string" || item.id.length === 0 || item.id.length > 64) return null;
+          if (typeof item.text !== "string" || !item.text.trim()) return null;
+          var remindAt = null;
+          if (typeof item.remindAt === "number" && Number.isFinite(item.remindAt)) {
+            remindAt = item.remindAt;
+          }
+          return {
+            id: item.id,
+            text: item.text.trim().slice(0, TEXT_MAX_CHARS),
+            remindAt: remindAt,
+            createdAt: typeof item.createdAt === "number" ? item.createdAt : Date.now(),
+            done: item.done === true,
+            doneAt: typeof item.doneAt === "number" ? item.doneAt : null,
+            notified: item.notified === true,
+          };
+        }
+
+        function loadFromStorage(map) {
+          map = map || {};
+          var len = typeof map["tasks:len"] === "number" ? Math.floor(map["tasks:len"]) : 0;
+          if (len < 0 || len > MAX_CHUNKS) len = 0;
+          var raw = "";
+          for (var i = 0; i < len; i++) {
+            var part = map[TASK_PREFIX + i];
+            if (typeof part !== "string") {
+              raw = "";
+              break;
+            }
+            raw += part;
+          }
+          var parsed = null;
+          if (raw) {
+            try {
+              parsed = JSON.parse(raw);
+            } catch (error) {
+              parsed = null;
+            }
+          }
+          var loaded = [];
+          if (Array.isArray(parsed)) {
+            for (var j = 0; j < parsed.length && loaded.length < MAX_TASKS; j++) {
+              var item = sanitizeTask(parsed[j]);
+              if (item) loaded.push(item);
+            }
+          }
+          tasks = loaded;
+          lastWritten = splitChunks(JSON.stringify(tasks));
+          writtenChunks = lastWritten.length;
+        }
+
+        // storage 单值 2000 字符 → 任务列表按 1800 字符分片差量写入
+        function persistTasks() {
+          var json = JSON.stringify(tasks);
+          var chunks = splitChunks(json);
+          if (chunks.length > MAX_CHUNKS) {
+            throw new Error("任务太多写不下了，先完成或删除一些吧");
+          }
+          var ops = [];
+          var total = Math.max(writtenChunks, chunks.length);
+          for (var i = 0; i < total; i++) {
+            if (i < chunks.length) {
+              if (i >= writtenChunks || lastWritten[i] !== chunks[i]) {
+                ops.push(VinePlugin.storage.set(TASK_PREFIX + i, chunks[i]));
+              }
+            } else {
+              ops.push(VinePlugin.storage.set(TASK_PREFIX + i, null));
+            }
+          }
+          if (writtenChunks !== chunks.length) {
+            ops.push(VinePlugin.storage.set("tasks:len", chunks.length));
+          }
+          lastWritten = chunks;
+          writtenChunks = chunks.length;
+          return Promise.all(ops);
+        }
+
+        // 所有变更共用一条持久化队列：状态同步改好，写盘与广播按序进行
+        function commit() {
+          persistQueue = persistQueue
+            .then(function () {
+              return persistTasks();
+            })
+            .then(function () {
+              return emitTasks();
+            })
+            .catch(function (error) {
+              emitError(error);
+            });
+          return persistQueue;
+        }
+
+        // --- 对外事件 -------------------------------------------------------
+        function pendingCount() {
+          var count = 0;
+          for (var i = 0; i < tasks.length; i++) {
+            if (!tasks[i].done) count += 1;
+          }
+          return count;
+        }
+
+        function emitTasks() {
+          // 广播预算内尽量发全量；超出时优先未完成任务
+          var payload = [];
+          var size = 0;
+          for (var i = 0; i < tasks.length; i++) {
+            if (!tasks[i].done) {
+              size += JSON.stringify(tasks[i]).length + 1;
+              if (size > EMIT_SIZE_LIMIT) break;
+              payload.push(tasks[i]);
+            }
+          }
+          for (var j = 0; j < tasks.length; j++) {
+            if (tasks[j].done) {
+              size += JSON.stringify(tasks[j]).length + 1;
+              if (size > EMIT_SIZE_LIMIT) break;
+              payload.push(tasks[j]);
+            }
+          }
+          return VinePlugin.emit("task:sync", { tasks: payload, pending: pendingCount(), at: Date.now() });
+        }
+
+        function emitError(error) {
+          var message = error && error.message ? error.message : String(error);
+          VinePlugin.emit("task:error", { message: message }).catch(function () {});
+        }
+
+        // --- 提醒调度（参考 water：插件内自计时，宿主只管转发） -------------
+        function remind(task) {
+          VinePlugin.notify("Vine 任务提醒 🌱", ("到点啦：" + task.text).slice(0, 280));
+          VinePlugin.say(("别忘了：" + task.text).slice(0, TEXT_MAX_CHARS), 5000);
+        }
+
+        function checkReminders() {
+          var now = Date.now();
+          var changed = false;
+          var due = [];
+          for (var i = 0; i < tasks.length; i++) {
+            var task = tasks[i];
+            if (task.done || task.notified || typeof task.remindAt !== "number") continue;
+            if (task.remindAt <= now) {
+              // 刚到点的正常提醒；关闭应用期间错过的旧任务只静默标记，避免开屏轰炸
+              if (now - task.remindAt <= LATE_GRACE_MS) due.push(task);
+              task.notified = true;
+              changed = true;
+            }
+          }
+          if (changed) commit();
+          for (var j = 0; j < due.length; j++) remind(due[j]);
+        }
+
+        // --- 增删改查 -------------------------------------------------------
+        function findTask(id) {
+          for (var i = 0; i < tasks.length; i++) {
+            if (tasks[i].id === id) return tasks[i];
+          }
+          return null;
+        }
+
+        function parseRemindAt(value) {
+          if (value === null || value === undefined || value === "") return null;
+          if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > 4102444800000) {
+            throw new Error("提醒时间不合法");
+          }
+          return value;
+        }
+
+        function handleAdd(payload) {
+          payload = payload || {};
+          var text = typeof payload.text === "string" ? payload.text.trim().slice(0, TEXT_MAX_CHARS) : "";
+          if (!text) {
+            emitError(new Error("任务内容不能为空"));
+            return;
+          }
+          if (tasks.length >= MAX_TASKS) {
+            emitError(new Error("任务清单满了（最多 " + MAX_TASKS + " 条），先完成一些吧"));
+            return;
+          }
+          var remindAt = parseRemindAt(payload.remindAt);
+          tasks.push({
+            id: newId(),
+            text: text,
+            remindAt: remindAt,
+            createdAt: Date.now(),
+            done: false,
+            doneAt: null,
+            notified: remindAt !== null && remindAt <= Date.now(),
+          });
+          commit();
+          VinePlugin.say(remindAt ? "好，到点我会叫你 🌱" : "收到，已加入任务清单 🌱", 2600);
+        }
+
+        function handleUpdate(payload) {
+          payload = payload || {};
+          var task = findTask(typeof payload.id === "string" ? payload.id : "");
+          if (!task) {
+            emitError(new Error("任务不存在或已被删除"));
+            return;
+          }
+          var text = typeof payload.text === "string" ? payload.text.trim().slice(0, TEXT_MAX_CHARS) : "";
+          if (!text) {
+            emitError(new Error("任务内容不能为空"));
+            return;
+          }
+          var remindAt = parseRemindAt(payload.remindAt);
+          task.text = text;
+          if (task.remindAt !== remindAt) {
+            task.remindAt = remindAt;
+            // 新的提醒时间在未来 → 重新武装；在过去 → 静默标记，不立刻轰炸
+            task.notified = remindAt !== null && remindAt <= Date.now();
+          }
+          commit();
+        }
+
+        function handleComplete(payload) {
+          payload = payload || {};
+          var task = findTask(typeof payload.id === "string" ? payload.id : "");
+          if (!task) {
+            emitError(new Error("任务不存在或已被删除"));
+            return;
+          }
+          var done = payload.done === true;
+          task.done = done;
+          task.doneAt = done ? Date.now() : null;
+          if (!done && task.remindAt !== null) {
+            // 取消完成 → 未来到期的提醒重新武装
+            task.notified = task.remindAt <= Date.now();
+          }
+          commit();
+          if (done) {
+            // celebrate 优先级较低，被其他状态占着时只出气泡不打断动作
+            VinePlugin.setState("celebrate").catch(function () {});
+            var praise = PRAISES[Math.floor(Math.random() * PRAISES.length)];
+            VinePlugin.say(praise, 3600);
+          }
+        }
+
+        function handleDelete(payload) {
+          payload = payload || {};
+          var id = typeof payload.id === "string" ? payload.id : "";
+          var next = [];
+          for (var i = 0; i < tasks.length; i++) {
+            if (tasks[i].id !== id) next.push(tasks[i]);
+          }
+          if (next.length === tasks.length) {
+            emitError(new Error("任务不存在或已被删除"));
+            return;
+          }
+          tasks = next;
+          commit();
+        }
+
+        function handleClearDone() {
+          var next = [];
+          for (var i = 0; i < tasks.length; i++) {
+            if (!tasks[i].done) next.push(tasks[i]);
+          }
+          if (next.length === tasks.length) return;
+          tasks = next;
+          commit();
+        }
+
+        function handleTest() {
+          VinePlugin.say("任务助手运行中！加个任务试试吧 🌱", 4200);
+          VinePlugin.notify("VinePalmaPet 测试", "任务助手的通知通道正常 🌱").catch(function () {});
+        }
+
+        VinePlugin.onReady(function (info) {
+          loadFromStorage(info.storage || {});
+          commit();
+          // 恢复错过/到期的提醒，之后周期性检查
+          checkReminders();
+          setInterval(checkReminders, TICK_MS);
+        });
+
+        VinePlugin.on("task:ui-ready", function () {
+          emitTasks().catch(function () {});
+        });
+        VinePlugin.on("task:add", handleAdd);
+        VinePlugin.on("task:update", handleUpdate);
+        VinePlugin.on("task:complete", handleComplete);
+        VinePlugin.on("task:delete", handleDelete);
+        VinePlugin.on("task:clear-done", handleClearDone);
+        VinePlugin.on("plugin:test", handleTest);
+      })();
+    </script>
+  </body>
+</html>
