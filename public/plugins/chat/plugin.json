@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "id": "chat",
+  "name": "AI 聊天",
+  "version": "1.0.0",
+  "description": "接入 OpenAI 兼容接口（GLM、DeepSeek 等），点桌宠或托盘「和 Vine 聊天」开聊。需在设置中配置接口、模型与 API Key；不配置则完全没有网络行为。",
+  "author": "VineTurtleStudio",
+  "permissions": ["pet.say", "events", "net.fetch"],
+  "net": [
+    "open.bigmodel.cn",
+    "api.deepseek.com",
+    "api.openai.com",
+    "api.moonshot.cn",
+    "api.siliconflow.cn",
+    "openrouter.ai",
+    "api.groq.com",
+    "api.mistral.ai",
+    "api.together.xyz",
+    "dashscope.aliyuncs.com",
+    "api.lingyiwanwu.com",
+    "api.minimaxi.com",
+    "localhost",
+    "127.0.0.1"
+  ],
+  "entry": "plugin.html"
+}

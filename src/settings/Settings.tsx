@@ -1,7 +1,8 @@
 import { listen } from "@tauri-apps/api/event";
 import { emitTo } from "@tauri-apps/api/event";
+import { invoke } from "@tauri-apps/api/core";
 import { confirm, open as openDialog } from "@tauri-apps/plugin-dialog";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { listPlugins } from "../plugins/registry";
 import { PERMISSION_INFO, type PluginInfo } from "../plugins/types";
@@ -22,11 +23,26 @@ import {
   notifyPluginsChanged,
   removePlugin,
   setPluginEnabled,
+  setPluginStorage,
   testPlugin,
 } from "../store/plugins";
-import { MAX_SCALE, MIN_SCALE, useConfigStore, type PetConfig } from "../store/config";
+import { MAX_SCALE, MIN_SCALE, useConfigStore, type PetConfig, type PluginValue } from "../store/config";
 
 const SCALE_STEP = 0.1;
+const CHAT_PLUGIN_ID = "chat";
+// 与 public/plugins/chat/plugin.html 的默认人设保持一致。
+const DEFAULT_SYSTEM_PROMPT =
+  "你是 Vine，一只住在用户桌面上的像素豆芽精灵。请用中文回复，语气活泼可爱、自然简短，可以偶尔用 emoji。" +
+  "你关心用户的工作与休息，会提醒用户喝水、休息，也会为用户的进展开心。" +
+  "默认把回答控制在 100 字以内，除非用户明确要求详细解释、写代码或翻译。";
+
+interface ChatForm {
+  endpoint: string;
+  apiKey: string;
+  model: string;
+  systemPrompt: string;
+  bubbleReplies: boolean;
+}
 
 function clampScale(value: number): number {
   return Math.min(MAX_SCALE, Math.max(MIN_SCALE, Math.round(value * 100) / 100));
@@ -53,6 +69,32 @@ export function Settings() {
   const [error, setError] = useState<string | null>(null);
 
   const enabledPlugins = useMemo(() => new Set(config.plugins.enabled), [config.plugins.enabled]);
+  const hasChatPlugin = useMemo(() => plugins.some((plugin) => plugin.id === CHAT_PLUGIN_ID), [plugins]);
+  const chatEnabled = enabledPlugins.has(CHAT_PLUGIN_ID);
+
+  // AI 聊天插件的配置表单：只在首次读到配置时初始化一次。
+  const [chatForm, setChatForm] = useState<ChatForm>({
+    endpoint: "",
+    apiKey: "",
+    model: "",
+    systemPrompt: DEFAULT_SYSTEM_PROMPT,
+    bubbleReplies: true,
+  });
+  const chatFormInit = useRef(false);
+
+  useEffect(() => {
+    if (!loaded || chatFormInit.current) return;
+    chatFormInit.current = true;
+    const store = config.plugins.data[CHAT_PLUGIN_ID] ?? {};
+    setChatForm({
+      endpoint: typeof store.endpoint === "string" ? store.endpoint : "",
+      apiKey: typeof store.apiKey === "string" ? store.apiKey : "",
+      model: typeof store.model === "string" ? store.model : "",
+      systemPrompt:
+        typeof store.systemPrompt === "string" && store.systemPrompt ? store.systemPrompt : DEFAULT_SYSTEM_PROMPT,
+      bubbleReplies: store.bubbleReplies !== false,
+    });
+  }, [loaded, config.plugins.data]);
 
   const refreshPacks = useCallback(async () => {
     setPacks(await listPetPacks());
@@ -331,6 +373,32 @@ export function Settings() {
     }
   };
 
+  // AI 聊天配置直接写进插件 storage（config.json 本地明文，仅本机使用）。
+  const handleSaveChat = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const entries: Array<[string, PluginValue]> = [
+        ["endpoint", chatForm.endpoint.trim().slice(0, 2000)],
+        ["apiKey", chatForm.apiKey.trim().slice(0, 2000)],
+        ["model", chatForm.model.trim().slice(0, 100)],
+        ["systemPrompt", (chatForm.systemPrompt.trim() || DEFAULT_SYSTEM_PROMPT).slice(0, 2000)],
+        ["bubbleReplies", chatForm.bubbleReplies],
+      ];
+      let plugins = config.plugins;
+      for (const [key, value] of entries) {
+        plugins = await setPluginStorage(CHAT_PLUGIN_ID, key, value);
+      }
+      useConfigStore.getState().applyLocal({ plugins });
+      await notifyConfigChanged();
+      toast("已保存 AI 聊天配置");
+    } catch (err) {
+      fail(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   if (!loaded) {
     return <main className="settings settings--loading">正在读取设置…</main>;
   }
@@ -491,6 +559,104 @@ export function Settings() {
           </ul>
         )}
       </section>
+
+      {hasChatPlugin && (
+        <section className="card">
+          <div className="card__head">
+            <div>
+              <h2>AI 聊天</h2>
+              <p className="card__hint">
+                由「AI 聊天」插件驱动，支持任意 OpenAI 兼容接口（GLM、DeepSeek 等）。
+                API Key 保存在本机配置文件里（明文），不会上传，请勿在共用电脑上使用。
+              </p>
+            </div>
+            <button className="button" type="button" onClick={() => void invoke("open_chat").catch(fail)}>
+              打开聊天
+            </button>
+          </div>
+
+          <div className="field">
+            <label htmlFor="chat-endpoint">接口地址</label>
+            <input
+              id="chat-endpoint"
+              type="text"
+              value={chatForm.endpoint}
+              placeholder="例如 https://open.bigmodel.cn/api/paas/v4"
+              maxLength={2000}
+              onChange={(event) => setChatForm((form) => ({ ...form, endpoint: event.target.value }))}
+              disabled={busy}
+            />
+          </div>
+
+          <div className="field">
+            <label htmlFor="chat-key">API Key</label>
+            <input
+              id="chat-key"
+              type="password"
+              autoComplete="off"
+              value={chatForm.apiKey}
+              placeholder="sk-…"
+              maxLength={2000}
+              onChange={(event) => setChatForm((form) => ({ ...form, apiKey: event.target.value }))}
+              disabled={busy}
+            />
+          </div>
+
+          <div className="field">
+            <label htmlFor="chat-model">模型</label>
+            <input
+              id="chat-model"
+              type="text"
+              value={chatForm.model}
+              placeholder="例如 glm-4-flash / deepseek-chat"
+              maxLength={100}
+              onChange={(event) => setChatForm((form) => ({ ...form, model: event.target.value }))}
+              disabled={busy}
+            />
+          </div>
+
+          <div className="field">
+            <label htmlFor="chat-persona">人设提示词（可留空恢复默认）</label>
+            <textarea
+              id="chat-persona"
+              rows={3}
+              value={chatForm.systemPrompt}
+              maxLength={2000}
+              onChange={(event) => setChatForm((form) => ({ ...form, systemPrompt: event.target.value }))}
+              disabled={busy}
+            />
+          </div>
+
+          <label className="row row--toggle">
+            <span className="row__label">
+              气泡回复
+              <em className="row__hint">AI 回复同时以气泡形式出现在桌宠头顶</em>
+            </span>
+            <input
+              type="checkbox"
+              checked={chatForm.bubbleReplies}
+              disabled={busy}
+              onChange={(event) => setChatForm((form) => ({ ...form, bubbleReplies: event.target.checked }))}
+            />
+          </label>
+
+          <div className="chat-save">
+            <span className="chat-save__hint">
+              修改后点「保存配置」才会生效；插件列表里的「试一下」按钮可以测试连通性。
+            </span>
+            <button
+              className="button button--primary"
+              type="button"
+              onClick={() => void handleSaveChat()}
+              disabled={busy}
+            >
+              保存配置
+            </button>
+          </div>
+
+          {!chatEnabled && <p className="chat-disabled">「AI 聊天」插件当前未启用，保存后到上方插件列表打开开关。</p>}
+        </section>
+      )}
 
       <section className="card">
         <h2>显示</h2>

@@ -20,7 +20,7 @@ powershell -ExecutionPolicy Bypass -File scripts\pack.ps1 -Source examples\plugi
 
 ## 安装位置与导入
 
-- 内置插件：`public/plugins/<id>/`，随应用打包，目前有 `pomodoro`（番茄钟）和 `water`（喝水提醒）。
+- 内置插件：`public/plugins/<id>/`，随应用打包，目前有 `pomodoro`（番茄钟）、`water`（喝水提醒）和 `chat`（AI 聊天）。
 - 导入的插件：`%APPDATA%\com.vineturtle.vinepalmapet\plugins\<id>\`。
 - 打开方式：托盘菜单或桌宠右键菜单 →「设置…」→「插件」卡片 →「导入插件 ZIP」。
 - 压缩包里的 `plugin.json` 可以在根目录，也可以位于唯一的顶层文件夹中。
@@ -40,6 +40,7 @@ powershell -ExecutionPolicy Bypass -File scripts\pack.ps1 -Source examples\plugi
   "description": "可选说明",
   "author": "your name",
   "permissions": ["pet.say", "pet.state"],
+  "net": ["api.example.com", "*.example.org"],
   "entry": "plugin.html"
 }
 ```
@@ -52,6 +53,7 @@ powershell -ExecutionPolicy Bypass -File scripts\pack.ps1 -Source examples\plugi
 | `version` | 建议 | 显示在设置窗口，修改版本号会让 iframe 重新创建 |
 | `description` / `author` | 建议 | 设置窗口里展示 |
 | `permissions` | | 需要的能力，见下表；未申请的调用会被拒绝 |
+| `net` | | `net.fetch` 可访问的域名白名单：精确域名、`*.后缀` 通配或 `*`（任意域名，不推荐）；不声明则该插件无法联网 |
 | `entry` | | 入口 HTML，默认 `plugin.html`，必须是包内的 `.html` 文件 |
 
 ## 权限
@@ -62,6 +64,8 @@ powershell -ExecutionPolicy Bypass -File scripts\pack.ps1 -Source examples\plugi
 | `pet.state` | `VinePlugin.setState()` | 请求切换动画状态 |
 | `pet.read` | `VinePlugin.getPet()` | 读取当前宠物 id、状态、缩放 |
 | `config.read` | `VinePlugin.getConfig()` | 读取显示相关设置 |
+| `events` | `VinePlugin.emit()` | 向其他窗口广播事件（如聊天界面） |
+| `net.fetch` | `VinePlugin.netFetch()` | 经宿主代理发起 HTTP 请求，仅限 `net` 白名单域名 |
 
 存储（`VinePlugin.storage`）始终可用，不需要声明权限，但只能读写当前插件自己的命名空间。
 
@@ -137,6 +141,32 @@ const config = await VinePlugin.getConfig(); // 需要 config.read
 
 `getConfig()` 只返回 `petId`、`scale`、`alwaysOnTop`、`muted`、`bubbleEnabled`，不暴露窗口坐标等内部信息。
 
+### 向其他窗口广播事件
+
+```js
+await VinePlugin.emit("chat:message", { role: "assistant", content: "你好" }); // 需要 events 权限
+```
+
+- 事件会以 `plugin://<插件id>/<事件名>` 的名字广播给所有窗口；窗口侧用 Tauri 的 `listen()` 接收。
+- 事件名限 1–64 个字符（字母数字、`:`、`.`、`_`、`-`），payload 必须可 JSON 序列化且不超过 64 KB。
+- 内置 `plugin:unavailable` 事件：某个窗口向未加载的插件投递消息时，宿主会代为广播这个事件告知「插件未启用或未加载」。
+
+### 经宿主代理联网
+
+```js
+const res = await VinePlugin.netFetch("https://api.example.com/v1/chat/completions", {
+  method: "POST",
+  headers: { "content-type": "application/json", authorization: "Bearer xxx" },
+  body: JSON.stringify({ ping: true }),
+}); // 需要 net.fetch 权限 + manifest 的 net 白名单
+```
+
+- 请求由 Rust 侧（reqwest）代发：没有 CORS 限制，但只允许 `net` 白名单内的域名。
+- 只支持 `http/https` 与 `GET / POST / PUT / PATCH / DELETE / HEAD`；请求体 ≤ 500 KB；响应 ≤ 8 MB。
+- 15 秒连接超时、120 秒总超时；3xx 不自动跟随（避免重定向绕过白名单）。
+- 返回 `{ status, headers, body }`；非 2xx 不会 reject，由插件根据 `status` 自行处理。
+- 插件也可以直接使用 `fetch`（受 WebView2 CORS 限制，不透明源发 `Origin: null`），但跨域接口通常需要走 `netFetch`。
+
 ### 存储
 
 ```js
@@ -176,6 +206,20 @@ await VinePlugin.call("storage.get", { key: "count" });
 
 `call()` 是上面所有方法的底层形式。未知方法、缺少权限或参数非法时 Promise 会 reject。
 
+## 窗口与插件交互（事件中继）
+
+插件运行在宠物窗口的隐藏 iframe 里；聊天窗口这类「界面窗口」通过事件中继和插件对话：
+
+- **窗口 → 插件**：任意窗口向宠物窗口发送 Tauri 事件 `pet://plugin-event`，payload 形如
+  `{ id: "<插件id>", event: "<事件名>", payload: <任意> }`，宿主校验后原样投递进插件 iframe，
+  插件用 `VinePlugin.on("<事件名>", handler)` 接收。目标插件未加载时宿主会代为广播
+  `plugin://<插件id>/plugin:unavailable`。
+- **插件 → 窗口**：插件调用 `VinePlugin.emit(event, payload)`，所有窗口都会收到
+  `plugin://<插件id>/<event>`。
+
+内置 `chat` 插件即按此约定工作：聊天窗口发送 `chat:send` / `chat:clear` / `chat:ui-ready`，
+插件回报 `chat:status` / `chat:history` / `chat:message` / `chat:error`。
+
 ## 宿主限制
 
 | 限制 | 值 |
@@ -185,6 +229,8 @@ await VinePlugin.call("storage.get", { key: "count" });
 | 气泡时长 | 800–15000 毫秒 |
 | 状态白名单 | 见「切换状态」 |
 | 存储 | 每插件 64 个键，单值 2000 字符 |
+| 事件广播 | 事件名 ≤ 64 字符，payload ≤ 64 KB |
+| 代理联网 | 请求体 ≤ 500 KB，响应 ≤ 8 MB，超时 120 秒 |
 
 宿主会校验每条消息的 `event.source` 是否属于已加载的插件 iframe，忽略未知格式的消息。
 

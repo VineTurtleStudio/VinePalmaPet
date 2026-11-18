@@ -17,7 +17,7 @@
 
 用 **Tauri 2 + React + TypeScript** 做的桌面宠物：透明无边框窗口、帧动画状态机、像素级点击穿透、可导入的宠物包，以及一套沙箱化的插件系统。
 
-**不读取屏幕内容、不上传数据、不消耗模型 Token。** 它只是一只在桌面上走来走去的小动物，以及一层你可以自己扩展的插件壳。
+**不读取屏幕内容、不上传数据、不消耗模型 Token。** 它只是一只在桌面上走来走去的小动物，以及一层你可以自己扩展的插件壳。（唯一例外是可选的「AI 聊天」插件：只有你主动启用并填入自己的 API Key 后才会联网。）
 
 > 版本形态：2D 图片帧动画（与早期 3D 模型版 `VinePalmaPet-3D-Legacy` 是两套完全不同的实现）。
 
@@ -50,6 +50,7 @@ npm run dev
 - **像素级点击穿透**：只有落在宠物身上的点击才被接收，其余交给桌面
 - **宠物包导入**：zip 形式的宠物包，含贴图与动作定义；支持 GIF 导入
 - **沙箱插件**：插件只能通过声明过的能力访问外部，避免任意文件读写
+- **AI 聊天（可选插件）**：OpenAI 兼容接口，可接 GLM / DeepSeek 等；不启用插件则完全没有网络行为
 - **开机自启 + 托盘菜单**
 - **多显示器**：跨屏拖动时自动校正位置
 
@@ -62,6 +63,7 @@ src/                前端（React）
   packs/            宠物包解析
   platform/         平台相关（点击穿透、自启、托盘）
   plugins/          插件宿主与沙箱
+  chat/             聊天窗口
   settings/         设置界面
   store/            持久化
 src-tauri/          Rust 侧（窗口、托盘、文件系统）
@@ -91,7 +93,7 @@ scripts/            辅助脚本（截图等）
 
 以 **Tauri 2 + React + TypeScript** 製作的桌面寵物：透明無邊框視窗、幀動畫狀態機、像素級點擊穿透、可匯入的寵物包，以及一套沙箱化的外掛系統。
 
-**不讀取螢幕內容、不上傳資料、不消耗模型 Token。** 它只是在桌面上走來走去的小動物，加上一層你可以自行擴充的外掛殼。
+**不讀取螢幕內容、不上傳資料、不消耗模型 Token。** 它只是在桌面上走來走去的小動物，加上一層你可以自行擴充的外掛殼。（唯一例外是可選的「AI 聊天」外掛：只有你主動啟用並填入自己的 API Key 後才會連網。）
 
 ### 環境需求
 
@@ -118,6 +120,7 @@ npm run tauri:build # 打包（Windows 產出 NSIS 安裝檔）
 - **像素級點擊穿透**：只有點在寵物身上才接收事件
 - **寵物包匯入**：zip 形式，含貼圖與動作定義，支援 GIF 匯入
 - **沙箱外掛**：僅能透過宣告過的能力存取外部
+- **AI 聊天（可選外掛）**：OpenAI 相容介面，可接 GLM / DeepSeek 等；不啟用則完全沒有網路行為
 - **開機自啟 + 系統匣選單**
 - **多螢幕**：跨螢幕拖曳自動校正位置
 
@@ -138,7 +141,7 @@ scripts/            輔助腳本
 
 A desktop pet built with **Tauri 2 + React + TypeScript**: transparent frameless window, frame-animation state machine, pixel-perfect click-through, importable pet packs, and a sandboxed plugin system.
 
-**It never reads your screen, never uploads anything, and burns no model tokens.** It is just a small creature walking around your desktop, plus a plugin shell you can extend.
+**It never reads your screen, never uploads anything, and burns no model tokens.** It is just a small creature walking around your desktop, plus a plugin shell you can extend. (The one exception is the optional "AI chat" plugin: it only touches the network after you enable it and fill in your own API key.)
 
 ### Requirements
 
@@ -165,6 +168,7 @@ Frontend only: `npm run dev`
 - **Pixel-level click-through** — only clicks on the pet itself are captured
 - **Pet packs** — zip archives with sprites and action definitions; GIF import supported
 - **Sandboxed plugins** — plugins reach the outside world only through declared capabilities
+- **AI chat (optional plugin)** — OpenAI-compatible endpoints (GLM, DeepSeek, ...); no network activity unless you enable it
 - **Autostart + tray menu**
 - **Multi-monitor** — clamps the pet back into view when dragged across screens
 
@@ -185,7 +189,7 @@ scripts/            helper scripts
 
 **Tauri 2 + React + TypeScript** 製のデスクトップペットです。透明・枠なしウィンドウ、フレームアニメーションのステートマシン、ピクセル単位のクリック透過、インポート可能なペットパック、サンドボックス化されたプラグイン機構を備えます。
 
-**画面を読まず、データを送信せず、モデルのトークンも消費しません。** デスクトップを歩く小さな生き物と、拡張可能なプラグインの殻です。
+**画面を読まず、データを送信せず、モデルのトークンも消費しません。** デスクトップを歩く小さな生き物と、拡張可能なプラグインの殻です。（唯一の例外はオプションの「AI チャット」プラグインで、有効化して自分の API キーを入力した場合のみ通信します。）
 
 ### 必要なもの
 
@@ -212,6 +216,7 @@ npm run tauri:build  # パッケージ（Windows は NSIS インストーラ）
 - **ピクセル単位のクリック透過** — ペット上のクリックだけを受け取る
 - **ペットパック** — 画像とアクション定義を含む zip、GIF インポート対応
 - **サンドボックスプラグイン** — 宣言した権限でのみ外部にアクセス
+- **AI チャット（オプションのプラグイン）** — OpenAI 互換エンドポイント（GLM / DeepSeek など）に対応。有効化しなければ通信は一切行いません
 - **自動起動 + トレイメニュー**
 - **マルチモニタ** — 画面をまたいで移動しても位置を補正
 

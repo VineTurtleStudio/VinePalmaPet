@@ -1,0 +1,332 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <title>AI 聊天</title>
+  </head>
+  <body>
+    <script>
+      (function () {
+        "use strict";
+
+        // --- 配置与限制 -----------------------------------------------------
+        var DEFAULT_PERSONA =
+          "你是 Vine，一只住在用户桌面上的像素豆芽精灵。请用中文回复，语气活泼可爱、自然简短，可以偶尔用 emoji。" +
+          "你关心用户的工作与休息，会提醒用户喝水、休息，也会为用户的进展开心。" +
+          "默认把回答控制在 100 字以内，除非用户明确要求详细解释、写代码或翻译。";
+        var HISTORY_MAX_MESSAGES = 24; // 本地保留的最近消息数
+        var CONTEXT_MESSAGES = 16; // 每次请求带给模型的最近消息数
+        var CONTENT_MAX_CHARS = 2000; // 单条消息入历史时的长度上限
+        var HISTORY_PREFIX = "history:";
+        var CHUNK_CHARS = 1800; // storage 单值上限 2000，留出余量
+        var MAX_CHUNKS = 52; // 64 键 - 配置键，留出余量
+        var EMIT_SIZE_LIMIT = 50000; // 事件广播 payload 的字符预算
+
+        var config = { endpoint: "", apiKey: "", model: "", systemPrompt: DEFAULT_PERSONA, bubbleReplies: true };
+        var history = []; // [{ role, content }]
+        var lastWritten = []; // 已写入 storage 的分片，用于差量写入
+        var writtenChunks = 0;
+        var busy = false;
+
+        // --- storage 读写 ---------------------------------------------------
+        function splitChunks(json) {
+          var chunks = [];
+          for (var i = 0; i < json.length; i += CHUNK_CHARS) {
+            chunks.push(json.slice(i, i + CHUNK_CHARS));
+          }
+          return chunks;
+        }
+
+        function sanitizeMessage(item) {
+          if (!item || typeof item !== "object") return null;
+          if (item.role !== "user" && item.role !== "assistant") return null;
+          if (typeof item.content !== "string" || item.content.length === 0) return null;
+          return { role: item.role, content: item.content.slice(0, CONTENT_MAX_CHARS) };
+        }
+
+        function loadFromStorage(map) {
+          map = map || {};
+          config.endpoint = typeof map.endpoint === "string" ? map.endpoint : "";
+          config.apiKey = typeof map.apiKey === "string" ? map.apiKey : "";
+          config.model = typeof map.model === "string" ? map.model : "";
+          config.systemPrompt =
+            typeof map.systemPrompt === "string" && map.systemPrompt.trim() ? map.systemPrompt : DEFAULT_PERSONA;
+          config.bubbleReplies = map.bubbleReplies !== false;
+
+          var len = typeof map["history:len"] === "number" ? Math.floor(map["history:len"]) : 0;
+          if (len < 0 || len > MAX_CHUNKS) len = 0;
+          var raw = "";
+          for (var i = 0; i < len; i++) {
+            var part = map[HISTORY_PREFIX + i];
+            if (typeof part !== "string") {
+              raw = "";
+              break;
+            }
+            raw += part;
+          }
+          var parsed = null;
+          if (raw) {
+            try {
+              parsed = JSON.parse(raw);
+            } catch (error) {
+              parsed = null;
+            }
+          }
+          var loaded = [];
+          if (Array.isArray(parsed)) {
+            for (var j = 0; j < parsed.length; j++) {
+              var item = sanitizeMessage(parsed[j]);
+              if (item) loaded.push(item);
+            }
+          }
+          history = loaded.slice(-HISTORY_MAX_MESSAGES);
+          lastWritten = splitChunks(JSON.stringify(history));
+          writtenChunks = lastWritten.length;
+        }
+
+        // storage 单值 2000 字符 → 历史按 1800 字符分片差量写入
+        function persistHistory() {
+          var json = JSON.stringify(history);
+          var chunks = splitChunks(json);
+          while (chunks.length > MAX_CHUNKS && history.length > 4) {
+            history = history.slice(2);
+            json = JSON.stringify(history);
+            chunks = splitChunks(json);
+          }
+          var ops = [];
+          var total = Math.max(writtenChunks, chunks.length);
+          for (var i = 0; i < total; i++) {
+            if (i < chunks.length) {
+              if (i >= writtenChunks || lastWritten[i] !== chunks[i]) {
+                ops.push(VinePlugin.storage.set(HISTORY_PREFIX + i, chunks[i]));
+              }
+            } else {
+              ops.push(VinePlugin.storage.set(HISTORY_PREFIX + i, null));
+            }
+          }
+          if (writtenChunks !== chunks.length) {
+            ops.push(VinePlugin.storage.set("history:len", chunks.length));
+          }
+          lastWritten = chunks;
+          writtenChunks = chunks.length;
+          return Promise.all(ops);
+        }
+
+        function refreshConfig() {
+          return VinePlugin.storage.all().then(function (map) {
+            // 只刷新配置项；历史以内存为准（settings 窗口不会改历史）。
+            map = map || {};
+            config.endpoint = typeof map.endpoint === "string" ? map.endpoint : "";
+            config.apiKey = typeof map.apiKey === "string" ? map.apiKey : "";
+            config.model = typeof map.model === "string" ? map.model : "";
+            config.systemPrompt =
+              typeof map.systemPrompt === "string" && map.systemPrompt.trim() ? map.systemPrompt : DEFAULT_PERSONA;
+            config.bubbleReplies = map.bubbleReplies !== false;
+          });
+        }
+
+        // --- 对外事件 -------------------------------------------------------
+        function emitStatus() {
+          return VinePlugin.emit("chat:status", {
+            configured: Boolean(config.endpoint && config.apiKey),
+            model: config.model,
+            endpoint: config.endpoint,
+            bubbleReplies: config.bubbleReplies,
+          }).catch(function () {});
+        }
+
+        function emitHistory() {
+          var payload = [];
+          var size = 0;
+          for (var i = history.length - 1; i >= 0; i--) {
+            size += history[i].content.length;
+            if (size > EMIT_SIZE_LIMIT) break;
+            payload.unshift(history[i]);
+          }
+          return VinePlugin.emit("chat:history", { messages: payload }).catch(function () {});
+        }
+
+        // --- 调用模型 -------------------------------------------------------
+        function completionsUrl() {
+          var base = config.endpoint.replace(/\/+$/, "");
+          return /\/chat\/completions$/.test(base) ? base : base + "/chat/completions";
+        }
+
+        function requestHeaders() {
+          return {
+            "content-type": "application/json",
+            authorization: "Bearer " + config.apiKey,
+          };
+        }
+
+        function callApi() {
+          var messages = [{ role: "system", content: config.systemPrompt }].concat(history.slice(-CONTEXT_MESSAGES));
+          var body = JSON.stringify({
+            model: config.model,
+            messages: messages,
+            temperature: 0.8,
+            max_tokens: 1024,
+            stream: false,
+          });
+          return VinePlugin.netFetch(completionsUrl(), {
+            method: "POST",
+            headers: requestHeaders(),
+            body: body,
+          }).then(function (res) {
+            if (res.status === 401 || res.status === 403) {
+              throw new Error("API Key 无效或没有权限（HTTP " + res.status + "）");
+            }
+            if (res.status === 404) {
+              throw new Error("接口路径不对（HTTP 404），检查接口地址是否填到 /v1、/v4 这一层");
+            }
+            if (res.status === 429) {
+              throw new Error("请求太频繁或额度不足（HTTP 429）");
+            }
+            if (res.status >= 500) {
+              throw new Error("服务端暂时不可用（HTTP " + res.status + "）");
+            }
+            if (res.status < 200 || res.status >= 300) {
+              var excerpt = "";
+              try {
+                var parsed = JSON.parse(res.body);
+                excerpt = JSON.stringify(parsed.error || parsed.message || parsed).slice(0, 220);
+              } catch (error) {
+                excerpt = res.body.slice(0, 220);
+              }
+              throw new Error("请求失败（HTTP " + res.status + "）：" + excerpt);
+            }
+            var data;
+            try {
+              data = JSON.parse(res.body);
+            } catch (error) {
+              throw new Error("返回内容不是 JSON，检查接口地址是否正确");
+            }
+            var content =
+              data && data.choices && data.choices[0] && data.choices[0].message && typeof data.choices[0].message.content === "string"
+                ? data.choices[0].message.content.trim()
+                : "";
+            if (!content) throw new Error("模型返回了空回复");
+            return content.slice(0, 4000);
+          });
+        }
+
+        // --- 交互 -----------------------------------------------------------
+        function handleSend(payload) {
+          payload = payload || {};
+          var text = typeof payload.text === "string" ? payload.text.trim().slice(0, 4000) : "";
+          if (!text) return;
+          if (busy) {
+            VinePlugin.emit("chat:error", { message: "上一条还没回完，稍等一下" }).catch(function () {});
+            return;
+          }
+
+          busy = true;
+          refreshConfig()
+            .then(function () {
+              if (!config.endpoint || !config.apiKey) {
+                throw new Error("还没有配置接口地址或 API Key，先到设置里填好");
+              }
+              if (!config.model) {
+                throw new Error("还没有填写模型名，先到设置里填好");
+              }
+              history.push({ role: "user", content: text.slice(0, CONTENT_MAX_CHARS) });
+              return callApi().then(function (reply) {
+                history.push({ role: "assistant", content: reply.slice(0, CONTENT_MAX_CHARS) });
+                return persistHistory()
+                  .then(function () {
+                    return VinePlugin.emit("chat:message", { role: "assistant", content: reply, at: Date.now() });
+                  })
+                  .then(function () {
+                    if (config.bubbleReplies) return VinePlugin.say(reply.slice(0, 200), 6000);
+                    return null;
+                  });
+              });
+            })
+            .catch(function (error) {
+              var message = error && error.message ? error.message : String(error);
+              VinePlugin.emit("chat:error", { message: message })
+                .then(function () {
+                  if (config.bubbleReplies) return VinePlugin.say("呜…连接出了点问题，去聊天窗口看看详情。", 4200);
+                  return null;
+                })
+                .catch(function () {});
+            })
+            .then(function () {
+              busy = false;
+              emitStatus();
+            });
+        }
+
+        function handleClear() {
+          var ops = [];
+          for (var i = 0; i < writtenChunks; i++) {
+            ops.push(VinePlugin.storage.set(HISTORY_PREFIX + i, null));
+          }
+          ops.push(VinePlugin.storage.set("history:len", null));
+          history = [];
+          lastWritten = [];
+          writtenChunks = 0;
+          Promise.all(ops)
+            .then(function () {
+              return emitHistory();
+            })
+            .then(function () {
+              return emitStatus();
+            })
+            .catch(function () {});
+        }
+
+        function handleTest() {
+          refreshConfig()
+            .then(function () {
+              emitStatus();
+              if (!config.endpoint || !config.apiKey || !config.model) {
+                return VinePlugin.say("先在设置里配置 AI 聊天的接口、模型和 Key 才能用哦 🌱", 4600);
+              }
+              VinePlugin.say("正在测试 AI 聊天连接…", 2600);
+              return VinePlugin.netFetch(completionsUrl(), {
+                method: "POST",
+                headers: requestHeaders(),
+                body: JSON.stringify({
+                  model: config.model,
+                  messages: [{ role: "user", content: "请只回复两个字：成功" }],
+                  max_tokens: 200,
+                  temperature: 0,
+                  stream: false,
+                }),
+              }).then(function (res) {
+                if (res.status >= 200 && res.status < 300) {
+                  return VinePlugin.say("聊天连通成功，可以开聊啦 🎉", 4200);
+                }
+                throw new Error("HTTP " + res.status);
+              });
+            })
+            .catch(function (error) {
+              var message = error && error.message ? error.message : String(error);
+              return VinePlugin.say(("连接失败：" + message).slice(0, 200), 6000);
+            });
+        }
+
+        VinePlugin.onReady(function (info) {
+          loadFromStorage(info.storage || {});
+          emitStatus();
+          emitHistory();
+        });
+
+        VinePlugin.on("chat:ui-ready", function () {
+          refreshConfig()
+            .then(function () {
+              return emitStatus();
+            })
+            .then(function () {
+              return emitHistory();
+            })
+            .catch(function () {});
+        });
+        VinePlugin.on("chat:send", handleSend);
+        VinePlugin.on("chat:clear", handleClear);
+        VinePlugin.on("plugin:test", handleTest);
+      })();
+    </script>
+  </body>
+</html>
