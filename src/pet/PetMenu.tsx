@@ -37,7 +37,7 @@ export function PetMenu(props: PetMenuProps) {
       }}
     >
       <div className="pet-menu__title">
-        <span>VinePalmaPet</span>
+        <span>VinePet</span>
         <span className="pet-menu__state">{STATE_LABEL[props.stateName] ?? props.stateName}</span>
       </div>
 

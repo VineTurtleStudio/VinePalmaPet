@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "pet",
-        "title": "VinePalmaPet",
+        "title": "VinePet",
         "url": "index.html",
         "width": 320,
         "height": 320,
@@ -33,7 +33,7 @@
       },
       {
         "label": "settings",
-        "title": "VinePalmaPet 设置",
+        "title": "VinePet 设置",
         "url": "settings.html",
         "width": 600,
         "height": 700,

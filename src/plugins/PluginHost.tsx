@@ -327,7 +327,7 @@ export function PluginHost({ config, say, playState, stateName, petId }: PluginH
           if (!isTauri()) throw new Error("需要桌面环境");
           // The Rust command is only reachable from our own windows; plugin
           // iframes have no Tauri access, so the permission gate lives here.
-          await invoke("plugin_notify", { title: title || "VinePalmaPet", body });
+          await invoke("plugin_notify", { title: title || "VinePet", body });
           return true;
         }
 

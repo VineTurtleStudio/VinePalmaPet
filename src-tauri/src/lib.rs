@@ -334,7 +334,7 @@ pub fn run() {
             let tasks = MenuItem::with_id(app, "tasks", "任务清单…", true, None::<&str>)?;
             let chat = MenuItem::with_id(app, "chat", "和 Vine 聊天…", true, None::<&str>)?;
             let settings = MenuItem::with_id(app, "settings", "设置…", true, None::<&str>)?;
-            let quit = MenuItem::with_id(app, "quit", "退出 VinePalmaPet", true, None::<&str>)?;
+            let quit = MenuItem::with_id(app, "quit", "退出 VinePet", true, None::<&str>)?;
             let menu = Menu::with_items(
                 app,
                 &[
@@ -360,7 +360,7 @@ pub fn run() {
             let pet_top = MenuItem::with_id(app, "pet:toggle-top", "切换窗口置顶", true, None::<&str>)?;
             let pet_reset = MenuItem::with_id(app, "pet:reset", "回到默认位置", true, None::<&str>)?;
             let pet_settings = MenuItem::with_id(app, "pet:settings", "设置…", true, None::<&str>)?;
-            let pet_quit = MenuItem::with_id(app, "pet:quit", "退出 VinePalmaPet", true, None::<&str>)?;
+            let pet_quit = MenuItem::with_id(app, "pet:quit", "退出 VinePet", true, None::<&str>)?;
 
             let pet_menu = Menu::with_items(
                 app,
@@ -384,7 +384,7 @@ pub fn run() {
             app.manage(PetMenu(pet_menu));
 
             let mut builder = TrayIconBuilder::with_id("main-tray")
-                .tooltip("VinePalmaPet")
+                .tooltip("VinePet")
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
@@ -432,5 +432,5 @@ pub fn run() {
             }
         })
         .run(tauri::generate_context!())
-        .expect("error while running VinePalmaPet");
+        .expect("error while running VinePet");
 }

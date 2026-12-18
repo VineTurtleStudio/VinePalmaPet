@@ -407,7 +407,7 @@ export function Settings() {
     <main className="settings">
       <header className="head">
         <div>
-          <h1>VinePalmaPet</h1>
+          <h1>VinePet</h1>
           <p>桌宠设置</p>
         </div>
         <span className="version">v0.1.0</span>

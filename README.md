@@ -1,6 +1,20 @@
 <div align="center">
 
-# VinePalmaPet 🌱
+🍇 **葡叶酱 · VineTurtle Studio**
+
+# VinePet
+
+住在桌面上的 2D 宠物，透明窗口与可插拔插件
+
+`桌面宠物` · `现役` · `Tauri 2 + React`
+
+</div>
+
+---
+
+<div align="center">
+
+# VinePet 🌱
 
 **一只住在桌面上的 2D 宠物**
 

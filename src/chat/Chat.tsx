@@ -200,7 +200,7 @@ export function Chat() {
   if (!isTauri()) {
     return (
       <main className="chat">
-        <div className="chat__empty chat__empty--page">请在 VinePalmaPet 桌面应用中使用聊天窗口。</div>
+        <div className="chat__empty chat__empty--page">请在 VinePet 桌面应用中使用聊天窗口。</div>
       </main>
     );
   }

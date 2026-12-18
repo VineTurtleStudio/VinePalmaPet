@@ -263,7 +263,7 @@ export function Tasks() {
   if (!isTauri()) {
     return (
       <main className="tasks">
-        <div className="tasks__empty tasks__empty--page">请在 VinePalmaPet 桌面应用中使用任务清单。</div>
+        <div className="tasks__empty tasks__empty--page">请在 VinePet 桌面应用中使用任务清单。</div>
       </main>
     );
   }
